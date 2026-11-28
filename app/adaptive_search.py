@@ -485,6 +485,43 @@ def inspect_search_page(soup, page_url: str, query: str = "", raw_response: str 
 
 
 
+
+def inspect_network_search_responses(responses: list[dict], page_url: str, query: str) -> dict:
+    """Parse bounded same-origin XHR/fetch/document responses captured after search."""
+    cards, seen, totals = [], set(), []
+    inspected = 0
+    for response in responses or []:
+        status = int(response.get("status", 0) or 0)
+        response_url = str(response.get("url") or "")
+        body = str(response.get("body") or "")
+        content_type = str(response.get("content_type") or "").lower()
+        if status < 200 or status >= 400 or not body or len(body) > 2_000_000:
+            continue
+        if _origin(response_url) != _origin(page_url):
+            continue
+        if content_type and not any(token in content_type for token in ("json", "html", "xml", "text/plain")):
+            continue
+        inspected += 1
+        report = inspect_search_page(
+            BeautifulSoup(body, "html.parser"), response_url, query, raw_response=body
+        )
+        if report.get("store_total_count") is not None:
+            totals.append(report["store_total_count"])
+        for row in report.get("cards", []):
+            key = urlunparse(urlparse(row.get("url", ""))._replace(query="", fragment="")).rstrip("/").lower()
+            if key and key not in seen:
+                item = dict(row)
+                item["card_evidence"] = list(item.get("card_evidence", [])) + ["captured-first-party-network-response"]
+                item["network_response_url"] = response_url
+                cards.append(item)
+                seen.add(key)
+    return {
+        "cards": cards,
+        "store_total_count": max(totals) if totals else None,
+        "responses_inspected": inspected,
+        "product_records": len(cards),
+    }
+
 def has_dynamic_search_evidence(soup) -> bool:
     """Avoid launching Chromium on ordinary pages with no search UI evidence."""
     if soup.select_one(
