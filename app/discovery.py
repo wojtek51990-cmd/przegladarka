@@ -23,7 +23,7 @@ from urllib.robotparser import RobotFileParser
 import requests
 from bs4 import BeautifulSoup
 
-from app.adaptive_search import discover_search_requests, render_store_search_page, has_dynamic_search_evidence
+from app.adaptive_search import discover_search_requests, render_store_search_page_with_network, has_dynamic_search_evidence, inspect_network_search_responses
 from app.site_architecture import (
     detect_site_architecture, platform_search_urls, extract_product_metadata,
     extract_store_search_results, extract_store_search_summary,
@@ -546,29 +546,44 @@ class PoliteCrawler:
             )
             # One rendered-browser attempt per domain: use it only when static
             # HTML cannot expose the result cards or even the search control.
+            network_report = {
+                "cards": [], "store_total_count": None,
+                "responses_inspected": 0, "product_records": 0,
+            }
             needs_browser = (
                 not store_rows and domain not in browser_attempted
                 and has_dynamic_search_evidence(page_soup)
             )
             if needs_browser:
                 browser_attempted.add(domain)
-                rendered = render_store_search_page(final_url, query)
+                rendered = render_store_search_page_with_network(final_url, query)
                 if rendered:
-                    final_url, html = rendered
+                    final_url, html, captured_responses = rendered
                     title, snippet, offer_data, links, source_type, commercial_source, relevance = self.extract(
                         final_url, html, query
                     )
                     page_soup = BeautifulSoup(html, "html.parser")
                     store_rows = extract_store_search_results(page_soup, final_url, query, force_search=True, raw_response=html)
+                    network_report = inspect_network_search_responses(captured_responses, final_url, query)
+                    known_urls = {row.get("url") for row in store_rows}
+                    for network_row in network_report["cards"]:
+                        if network_row.get("url") not in known_urls:
+                            store_rows.append(network_row)
+                            known_urls.add(network_row.get("url"))
                     parsed_page = urlparse(final_url)
                     search_page = True
             if search_page:
                 summary = extract_store_search_summary(page_soup, raw_response=html)
                 total_count = summary["store_total_count"]
                 no_results = summary["store_reported_no_results"]
+                if total_count is None:
+                    total_count = network_report.get("store_total_count")
+                    no_results = no_results or total_count == 0
                 self.store_search_reports.append({
                     "domain": domain, "search_url": final_url,
                     "returned_cards": len(store_rows),
+                    "network_responses_inspected": network_report.get("responses_inspected", 0),
+                    "network_product_records": network_report.get("product_records", 0),
                     "store_reported_total": total_count,
                     "product_exists": (total_count > 0) if total_count is not None
                                       else (True if store_rows else (False if no_results else None)),
