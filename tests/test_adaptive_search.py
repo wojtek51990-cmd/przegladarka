@@ -2,7 +2,7 @@ import unittest
 from bs4 import BeautifulSoup
 
 from app.adaptive_search import (
-    discover_search_requests, extract_adaptive_result_cards, inspect_search_page,
+    discover_search_requests, extract_adaptive_result_cards, inspect_search_page, inspect_network_search_responses,
 )
 
 
@@ -144,6 +144,43 @@ class AdaptiveSearchTests(unittest.TestCase):
         )
         self.assertEqual(report["returned_cards"], 2)
         self.assertEqual([row["price"] for row in report["cards"]], ["15,00", "18,00"])
+
+    def test_network_capture_reads_same_origin_json_and_rejects_other_origins(self):
+        import json
+        responses = [
+            {
+                "url": "https://shop.example/api/search?q=DS18B20",
+                "status": 200,
+                "content_type": "application/json",
+                "body": json.dumps({
+                    "total": 12,
+                    "products": [
+                        {"product_id": 1, "product_name": "Czujnik DS18B20",
+                         "product_url": "/produkt/ds18b20", "price": "15.00"},
+                        {"product_id": 2, "product_name": "Zasilacz 12V",
+                         "product_url": "/produkt/zasilacz", "price": "20.00"}
+                    ]
+                }),
+            },
+            {
+                "url": "https://external.example/api/search?q=DS18B20",
+                "status": 200,
+                "content_type": "application/json",
+                "body": json.dumps({"products": [
+                    {"product_id": 3, "product_name": "DS18B20",
+                     "product_url": "https://external.example/item/3", "price": "9.00"}
+                ]}),
+            },
+        ]
+        report = inspect_network_search_responses(
+            responses, "https://shop.example/search?q=DS18B20", "DS18B20"
+        )
+        self.assertEqual(report["responses_inspected"], 1)
+        self.assertEqual(report["store_total_count"], 12)
+        self.assertEqual(report["product_records"], 1)
+        self.assertEqual(report["cards"][0]["title"], "Czujnik DS18B20")
+        self.assertIn("captured-first-party-network-response",
+                      report["cards"][0]["card_evidence"])
 
     def test_raw_json_rejects_external_product_links(self):
         payload = """{"products":[
