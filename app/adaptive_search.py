@@ -232,7 +232,7 @@ def _card_evidence(node, anchor, sibling_repeats: int) -> tuple[int, list[str]]:
     return score, reasons
 
 
-def _extract_json_product_records(soup, page_url: str, raw_response: str | None = None) -> list[dict]:
+def _extract_json_product_records(soup, page_url: str, raw_response: str | None = None, include_html_fragments: bool = True) -> list[dict]:
     """Read products from embedded state or raw first-party JSON/AJAX responses."""
     rows, seen = [], set()
     scripts = soup.select(
@@ -261,7 +261,7 @@ def _extract_json_product_records(soup, page_url: str, raw_response: str | None 
                 yield from walk(child)
         elif isinstance(value, str):
             candidate = value.strip()
-            if candidate.startswith("<") and ("<a" in candidate.lower() or "<article" in candidate.lower()):
+            if include_html_fragments and candidate.startswith("<") and ("<a" in candidate.lower() or "<article" in candidate.lower()):
                 fragment = BeautifulSoup(candidate, "html.parser")
                 for row in extract_adaptive_result_cards(fragment, page_url):
                     yield {"__parsed_card__": row}
@@ -418,7 +418,10 @@ def _query_matches_title(title: str, query: str) -> bool:
 def inspect_search_page(soup, page_url: str, query: str = "", raw_response: str | None = None) -> dict:
     """Return machine-readable evidence about a first-party search response."""
     raw_cards = extract_adaptive_result_cards(soup, page_url)
-    for row in _extract_json_product_records(soup, page_url, raw_response):
+    # Avoid counting the same embedded HTML once as parsed DOM and again as JSON.
+    for row in _extract_json_product_records(
+        soup, page_url, raw_response, include_html_fragments=not bool(raw_cards)
+    ):
         if not any(existing["url"] == row["url"] for existing in raw_cards):
             raw_cards.append(row)
     cards = [row for row in raw_cards if _query_matches_title(row.get("title", ""), query)]
@@ -501,28 +504,50 @@ def has_dynamic_search_evidence(soup) -> bool:
     return False
 
 
-def render_store_search_page(url: str, query: str, timeout_ms: int = 15000) -> tuple[str, str] | None:
-    """Optional embedded Chromium fallback for JavaScript-driven shop search.
-
-    Requires Playwright plus its Chromium runtime. It does not solve CAPTCHAs,
-    log in, evade bot checks, or navigate to another origin.
-    """
+def render_store_search_page_with_network(url: str, query: str, timeout_ms: int = 15000):
+    """Run a public shop search and capture bounded same-origin response bodies."""
     try:
         from playwright.sync_api import sync_playwright
     except ImportError:
         return None
 
     original_origin = _origin(url)
+    captured = []
     try:
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(headless=True)
             page = browser.new_page(
                 locale="pl-PL",
-                user_agent="PrzegladarkaIndependentCrawler/0.6 (+public-web; respectful crawler)",
+                user_agent="PrzegladarkaIndependentCrawler/0.7 (+public-web; respectful crawler)",
             )
+
+            def observe_response(response):
+                try:
+                    request = response.request
+                    if request.resource_type not in {"document", "xhr", "fetch"}:
+                        return
+                    response_url = response.url
+                    if _origin(response_url) != original_origin:
+                        return
+                    content_type = str(response.headers.get("content-type", "")).lower()
+                    if content_type and not any(token in content_type for token in ("json", "html", "xml", "text/plain")):
+                        return
+                    body = response.text()
+                    if not body or len(body.encode("utf-8", "replace")) > 2_000_000:
+                        return
+                    captured.append({
+                        "url": response_url,
+                        "method": request.method,
+                        "status": response.status,
+                        "content_type": content_type,
+                        "body": body,
+                    })
+                except Exception:
+                    return
+
+            page.on("response", observe_response)
             page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
             page.wait_for_timeout(500)
-            # If this is already a search URL, render the returned result state.
             parsed = urlparse(page.url)
             already_search = bool(
                 re.search(r"/(?:search|szukaj|wyniki|catalogsearch)(?:/|$)", parsed.path, re.I)
@@ -547,13 +572,18 @@ def render_store_search_page(url: str, query: str, timeout_ms: int = 15000) -> t
                 if search_box is None:
                     browser.close()
                     return None
+                response_start = len(captured)
                 search_box.fill(query, timeout=3000)
                 search_box.press("Enter", timeout=3000)
                 try:
                     page.wait_for_load_state("domcontentloaded", timeout=5000)
                 except Exception:
                     pass
+                page.wait_for_timeout(1600)
+                captured = captured[response_start:]
+            else:
                 page.wait_for_timeout(1200)
+
             if _origin(page.url) != original_origin:
                 browser.close()
                 return None
@@ -564,8 +594,14 @@ def render_store_search_page(url: str, query: str, timeout_ms: int = 15000) -> t
             )):
                 browser.close()
                 return None
-            result = (page.url, page.content())
+            result = (page.url, page.content(), captured)
             browser.close()
             return result
     except Exception:
         return None
+
+
+def render_store_search_page(url: str, query: str, timeout_ms: int = 15000) -> tuple[str, str] | None:
+    """Compatibility wrapper returning only the rendered URL and HTML."""
+    observed = render_store_search_page_with_network(url, query, timeout_ms)
+    return observed[:2] if observed else None
