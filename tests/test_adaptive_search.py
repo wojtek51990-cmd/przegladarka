@@ -143,7 +143,16 @@ class AdaptiveSearchTests(unittest.TestCase):
             "https://shop.example/ajax/search", "DS18B20", raw_response=json.dumps(payload),
         )
         self.assertEqual(report["returned_cards"], 2)
+        self.assertEqual(
+            [row["url"] for row in report["cards"]],
+            ["https://shop.example/item/1", "https://shop.example/item/2"],
+        )
+        self.assertEqual(
+            [row["title"] for row in report["cards"]],
+            ["DS18B20 czujnik", "DS18B20 sonda"],
+        )
         self.assertEqual([row["price"] for row in report["cards"]], ["15,00", "18,00"])
+        self.assertTrue(all(row["currency"] == "ZŁ" for row in report["cards"]))
 
     def test_network_capture_reads_same_origin_json_and_rejects_other_origins(self):
         import json
