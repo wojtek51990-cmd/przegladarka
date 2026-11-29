@@ -380,6 +380,29 @@ def extract_adaptive_result_cards(soup, page_url: str) -> list[dict]:
             continue
         card_text = re.sub(r"\s+", " ", card.get_text(" ", strip=True)).strip()
         price, currency = _price_from_card(card)
+        # Some stores return compact HTML fragments where the link wrapper and
+        # price are siblings, and the inferred card wrapper can be one level
+        # too narrow. Expand only through a small ancestor chain that still
+        # contains this product link and no more than three same-origin links;
+        # this keeps prices attached to their own product rather than a page
+        # banner or neighbouring product.
+        if not price:
+            scope = card
+            for _ in range(4):
+                if scope is None or getattr(scope, "name", None) in {"body", "html"}:
+                    break
+                scope_text = re.sub(r"\\s+", " ", scope.get_text(" ", strip=True))
+                scope_links = {
+                    _same_origin_link(link, page_url)
+                    for link in scope.select("a[href]")
+                } - {""}
+                match = PRICE_RE.search(scope_text)
+                if target in scope_links and len(scope_links) <= 3 and match:
+                    price = match.group(1).replace(" ", "")
+                    currency = match.group(2).upper()
+                    reasons = list(reasons) + ["price-found-in-local-card-ancestor"]
+                    break
+                scope = scope.parent
         stock = STOCK_RE.search(card_text)
         rows.append({
             "title": title, "url": target, "price": price, "currency": currency,
