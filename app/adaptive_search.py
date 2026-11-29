@@ -391,7 +391,7 @@ def extract_adaptive_result_cards(soup, page_url: str) -> list[dict]:
             for _ in range(4):
                 if scope is None or getattr(scope, "name", None) in {"body", "html"}:
                     break
-                scope_text = re.sub(r"\\s+", " ", scope.get_text(" ", strip=True))
+                scope_text = re.sub(r"\s+", " ", scope.get_text(" ", strip=True))
                 scope_links = {
                     _same_origin_link(link, page_url)
                     for link in scope.select("a[href]")
