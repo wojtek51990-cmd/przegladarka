@@ -440,10 +440,20 @@ def _query_matches_title(title: str, query: str) -> bool:
 
 def inspect_search_page(soup, page_url: str, query: str = "", raw_response: str | None = None) -> dict:
     """Return machine-readable evidence about a first-party search response."""
-    raw_cards = extract_adaptive_result_cards(soup, page_url)
-    # Avoid counting the same embedded HTML once as parsed DOM and again as JSON.
+    # A JSON response must never be parsed as if its escaped HTML string were
+    # a real DOM. BeautifulSoup can mistake the literal <div>/<a> text inside
+    # JSON for markup (including backslash-escaped attributes), creating bogus
+    # URLs and causing the HTML-fragment parser to be skipped. Decode JSON first
+    # and parse each embedded HTML fragment as its own document instead.
+    raw_body = raw_response if raw_response is not None else soup.get_text(" ", strip=True)
+    is_json_response = bool(
+        raw_body and raw_body.lstrip().startswith(("{", "["))
+    )
+    raw_cards = [] if is_json_response else extract_adaptive_result_cards(soup, page_url)
+    # Parse embedded JSON/HTML records even when the outer document also has
+    # DOM cards; de-duplicate by canonical product URL below.
     for row in _extract_json_product_records(
-        soup, page_url, raw_response, include_html_fragments=not bool(raw_cards)
+        soup, page_url, raw_response, include_html_fragments=True
     ):
         if not any(existing["url"] == row["url"] for existing in raw_cards):
             raw_cards.append(row)
